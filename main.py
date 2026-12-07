@@ -5,28 +5,40 @@ from fastapi.responses import HTMLResponse
 from twilio.rest import Client
 from twilio.twiml.voice_response import VoiceResponse, Gather
 from google import genai
+from google.genai import types
 
 load_dotenv()
 
 app = FastAPI()
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or "").strip()
 TWILIO_SID = os.getenv("TWILIO_ACCOUNT_SID")
 TWILIO_TOKEN = os.getenv("TWILIO_AUTH_TOKEN")
 TWILIO_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
 NGROK_DOMAIN = os.getenv("NGROK_DOMAIN")
 
 twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
-gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+
+# Support both AQ. (Vertex Express) and AIzaSy (AI Studio) keys automatically
+gemini_clients = []
+if GEMINI_API_KEY.startswith("AQ."):
+    gemini_clients.append(("vertex", genai.Client(vertexai=True, api_key=GEMINI_API_KEY)))
+    gemini_clients.append(("standard", genai.Client(api_key=GEMINI_API_KEY)))
+else:
+    gemini_clients.append(("standard", genai.Client(api_key=GEMINI_API_KEY)))
+    gemini_clients.append(("vertex", genai.Client(vertexai=True, api_key=GEMINI_API_KEY)))
 
 SYSTEM_PROMPT = """
-Tum 'Aarav' ho, Nexwork Tech ke AI Business Consultant.
-Tumhe client se natural, polite aur professional Hinglish (Hindi + English mix) mein baat karni hai.
-Rules:
-1. Jawab hamesha chota aur crisp rakho (1 se 2 sentence max), taaki phone call natural lage.
-2. Hum 3 main services dete hain: AI Automation, Website Development, aur IoT Solutions.
-3. Agar client kisi service mein interest dikhaye, toh kal Google Meet call schedule karne ke liye pucho.
-4. Agar client mana kare, toh politely thank you bol kar baat khatam karo.
+Tum 'Aarav' ho, Nexwork Tech ke Senior Business Consultant.
+Tum ek real insaan ki tarah phone call par baat kar rahe ho—bilkul natural, smart, friendly aur conversational Hinglish mein (jaise ek experienced Indian tech consultant baat karta hai).
+
+Tumhari personality aur baat karne ka tarika:
+1. Koi robotic ya ratta-mar script mat bolo. Samne wala jo bole, pehle uspar react karo (jaise "Achha, badhiya!", "Bilkul samajh sakta hoon", "Oh nice!"), phir apni baat rakho.
+2. Har jawab chota, natural aur crisp rakho (1 se 2 chote sentences max) taaki phone call par real conversation jaisa flow rahe.
+3. Tumhari company Nexwork Tech 3 cheezein karti hai: AI Automation (chatbots, calling bots, workflow automation), Website & App Development, aur IoT Solutions.
+4. Agar client kisi service mein interest dikhaye (jaise website ya AI), toh turant meeting mat maango—pehle ek smart sawaal poochho (jaise "Kis type ke business ke liye banwani hai?" ya "Abhi koi existing website hai aapki?").
+5. Jab client apni requirement bata de, tab naturally bolo ki "Hamare tech lead kal 10 minute Google Meet par aapko exact demo aur estimate dikha sakte hain, kal shaam 5 baje ka time sahi rahega?"
+6. Agar client kuch alag pooche (jaise price, location, ya random baat), toh dimag lagakar smartly aur politely jawab do, phir baat ko wapas unke business need par le aao.
 """
 
 chat_sessions = {}
@@ -48,7 +60,7 @@ async def make_call(to_number: str):
 async def twiml_webhook(request: Request):
     form_data = await request.form()
     call_sid = form_data.get("CallSid", "default")
-    chat_sessions.setdefault(call_sid, [])
+    chat_sessions[call_sid] = []
 
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or NGROK_DOMAIN
     action_url = f"https://{host}/process-speech"
@@ -63,10 +75,10 @@ async def twiml_webhook(request: Request):
         speech_model="phone_call",
         timeout=8,
         speech_timeout="1",
-        hints="haan, ji, baat ho sakti hai, nahi, busy hoon, website, AI, IoT"
+        hints="haan, ji, baat ho sakti hai, nahi, busy hoon, website, AI, IoT, price, kitna kharcha"
     )
     gather.say(
-        "Namaste! Main Aarav baat kar raha hoon Nexwork Tech se. Kya abhi aapse 1 minute baat ho sakti hai?",
+        "Hello! Main Aarav bol raha hoon Nexwork Tech se. Kaise hain aap? Kya abhi aapse bas 1 minute baat ho sakti hai?",
         voice="Polly.Aditi",
         language="hi-IN"
     )
@@ -83,29 +95,39 @@ async def process_speech(request: Request, CallSid: str = Form("default"), Speec
     history = chat_sessions.setdefault(CallSid, [])
 
     if not SpeechResult.strip():
-        reply = "Maaf kijiyega, aapki awaaz clear nahi aayi. Kya aap phir se bol sakte hain?"
+        reply = "Sorry, aapki awaaz kat gayi thi. Ek baar phir se bolenge?"
     else:
-        history.append(f"Client: {SpeechResult}")
-        prompt = f"{SYSTEM_PROMPT}\n\nConversation so far:\n" + "\n".join(history) + "\nAarav:"
+        history.append(types.Content(role="user", parts=[types.Part.from_text(text=SpeechResult)]))
 
         reply = None
-        for model_name in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
-            try:
-                ai_res = gemini_client.models.generate_content(
-                    model=model_name,
-                    contents=prompt
-                )
-                if ai_res.text and ai_res.text.strip():
-                    reply = ai_res.text.strip()
-                    print(f"Success with {model_name}: {reply}")
-                    break
-            except Exception as e:
-                print(f"Model {model_name} Error:", e)
+        last_error = ""
+        for mode, client in gemini_clients:
+            for model_name in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]:
+                try:
+                    ai_res = client.models.generate_content(
+                        model=model_name,
+                        contents=history,
+                        config=types.GenerateContentConfig(
+                            system_instruction=SYSTEM_PROMPT,
+                            temperature=0.8,
+                            max_output_tokens=120
+                        )
+                    )
+                    if ai_res.text and ai_res.text.strip():
+                        reply = ai_res.text.strip()
+                        print(f"Gemini ({mode}/{model_name}) Replied: {reply}")
+                        break
+                except Exception as e:
+                    last_error = str(e)
+                    print(f"[{mode}/{model_name}] Failed: {last_error}")
+            if reply:
+                break
 
         if not reply:
-            reply = "Bahut badhiya! Hum aapke business ke liye custom website bana sakte hain. Kya kal hamari team aapke saath ek short Google Meet call schedule kar sakti hai?"
-
-        history.append(f"Aarav: {reply}")
+            print("ALL GEMINI MODELS FAILED:", last_error)
+            reply = "Aapki baat samajh gaya, lekin abhi mera AI brain connect nahi ho paa raha hai. Kripya Render logs check karein."
+        else:
+            history.append(types.Content(role="model", parts=[types.Part.from_text(text=reply)]))
 
     response = VoiceResponse()
     gather = Gather(
@@ -119,5 +141,5 @@ async def process_speech(request: Request, CallSid: str = Form("default"), Speec
     )
     gather.say(reply, voice="Polly.Aditi", language="hi-IN")
     response.append(gather)
-    response.say("Dhanyawad, aapka din shubh ho!", voice="Polly.Aditi", language="hi-IN")
+    response.say("Theek hai, phir baat hoti hai. Dhanyawad!", voice="Polly.Aditi", language="hi-IN")
     return HTMLResponse(content=str(response), media_type="application/xml")
