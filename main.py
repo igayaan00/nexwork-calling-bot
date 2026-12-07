@@ -5,7 +5,6 @@ from fastapi.responses import HTMLResponse
 from twilio.rest import Client
 from twilio.twiml.voice_response import VoiceResponse, Gather
 from google import genai
-from google.genai import types
 
 load_dotenv()
 
@@ -51,10 +50,13 @@ async def twiml_webhook(request: Request):
     call_sid = form_data.get("CallSid", "default")
     chat_sessions[call_sid] = []
 
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or NGROK_DOMAIN
+    action_url = f"https://{host}/process-speech"
+
     response = VoiceResponse()
     gather = Gather(
         input="speech",
-        action="/process-speech",
+        action=action_url,
         method="POST",
         language="hi-IN",
         speech_timeout="auto"
@@ -69,30 +71,39 @@ async def twiml_webhook(request: Request):
     return HTMLResponse(content=str(response), media_type="application/xml")
 
 @app.post("/process-speech")
-async def process_speech(CallSid: str = Form("default"), SpeechResult: str = Form("")):
-    print(f"Client Said ({CallSid}): {SpeechResult}")
-    history = chat_sessions.setdefault(CallSid, [])
-    history.append(f"Client: {SpeechResult}")
-
-    prompt = f"{SYSTEM_PROMPT}\n\nConversation so far:\n" + "\n".join(history) + "\nAarav:"
+async def process_speech(request: Request, CallSid: str = Form("default"), SpeechResult: str = Form("")):
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or NGROK_DOMAIN
+    action_url = f"https://{host}/process-speech"
 
     try:
-        ai_res = gemini_client.models.generate_content(
-            model="gemini-2.5-flash",
-            contents=prompt
-        )
-        reply = ai_res.text.strip()
-    except Exception as e:
-        print("Gemini Error:", e)
-        reply = "Maaf kijiyega, network mein thoda issue hai. Kya main aapko thodi der mein call kar sakta hoon?"
+        print(f"Client Said ({CallSid}): {SpeechResult}")
+        if not SpeechResult.strip():
+            reply = "Maaf kijiyega, aapki awaaz clear nahi aayi. Kya aap phir se bol sakte hain?"
+        else:
+            history = chat_sessions.setdefault(CallSid, [])
+            history.append(f"Client: {SpeechResult}")
 
-    history.append(f"Aarav: {reply}")
-    print(f"Aarav Replied: {reply}")
+            prompt = f"{SYSTEM_PROMPT}\n\nConversation so far:\n" + "\n".join(history) + "\nAarav:"
+
+            ai_res = gemini_client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt
+            )
+            reply = (ai_res.text or "").strip()
+            if not reply:
+                reply = "Ji bilkul, hum AI automation aur website development mein help karte hain. Kya aapko iski zaroorat hai?"
+
+            history.append(f"Aarav: {reply}")
+            print(f"Aarav Replied: {reply}")
+
+    except Exception as e:
+        print("Process Speech Error:", e)
+        reply = "Ji zaroor, hum AI automation, website development aur IoT solutions provide karte hain. Aapko kis service mein interest hai?"
 
     response = VoiceResponse()
     gather = Gather(
         input="speech",
-        action="/process-speech",
+        action=action_url,
         method="POST",
         language="hi-IN",
         speech_timeout="auto"
