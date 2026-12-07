@@ -93,7 +93,7 @@ async def process_speech(request: Request, CallSid: str = Form("default"), Speec
 
         reply = None
         last_error = ""
-        for model_name in ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"]:
+        for model_name in ["gemini-3.8-flash-lite", "gemini-3.5-flash-", "gemini-3.8-flash"]:
             try:
                 ai_res = gemini_client.models.generate_content(
                     model=model_name,
