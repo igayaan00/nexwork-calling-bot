@@ -79,30 +79,33 @@ async def process_speech(request: Request, CallSid: str = Form("default"), Speec
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or NGROK_DOMAIN
     action_url = f"https://{host}/process-speech"
 
-    try:
-        print(f"Client Said ({CallSid}): {SpeechResult}")
-        if not SpeechResult.strip():
-            reply = "Maaf kijiyega, aapki awaaz clear nahi aayi. Kya aap phir se bol sakte hain?"
-        else:
-            history = chat_sessions.setdefault(CallSid, [])
-            history.append(f"Client: {SpeechResult}")
+    print(f"Client Said ({CallSid}): {SpeechResult}")
+    history = chat_sessions.setdefault(CallSid, [])
 
-            prompt = f"{SYSTEM_PROMPT}\n\nConversation so far:\n" + "\n".join(history) + "\nAarav:"
+    if not SpeechResult.strip():
+        reply = "Maaf kijiyega, aapki awaaz clear nahi aayi. Kya aap phir se bol sakte hain?"
+    else:
+        history.append(f"Client: {SpeechResult}")
+        prompt = f"{SYSTEM_PROMPT}\n\nConversation so far:\n" + "\n".join(history) + "\nAarav:"
 
-            ai_res = gemini_client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt
-            )
-            reply = (ai_res.text or "").strip()
-            if not reply:
-                reply = "Ji bilkul, hum AI automation aur website development mein help karte hain. Kya aapko iski zaroorat hai?"
+        reply = None
+        for model_name in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
+            try:
+                ai_res = gemini_client.models.generate_content(
+                    model=model_name,
+                    contents=prompt
+                )
+                if ai_res.text and ai_res.text.strip():
+                    reply = ai_res.text.strip()
+                    print(f"Success with {model_name}: {reply}")
+                    break
+            except Exception as e:
+                print(f"Model {model_name} Error:", e)
 
-            history.append(f"Aarav: {reply}")
-            print(f"Aarav Replied: {reply}")
+        if not reply:
+            reply = "Bahut badhiya! Hum aapke business ke liye custom website bana sakte hain. Kya kal hamari team aapke saath ek short Google Meet call schedule kar sakti hai?"
 
-    except Exception as e:
-        print("Process Speech Error:", e)
-        reply = "Ji zaroor, hum AI automation, website development aur IoT solutions provide karte hain. Aapko kis service mein interest hai?"
+        history.append(f"Aarav: {reply}")
 
     response = VoiceResponse()
     gather = Gather(
