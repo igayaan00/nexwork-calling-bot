@@ -5,3 +5,4 @@ twilio
 google-genai
 python-dotenv
 audioop-lts
+python-multipart
