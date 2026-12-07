@@ -18,15 +18,7 @@ TWILIO_NUMBER = os.getenv("TWILIO_PHONE_NUMBER")
 NGROK_DOMAIN = os.getenv("NGROK_DOMAIN")
 
 twilio_client = Client(TWILIO_SID, TWILIO_TOKEN)
-
-# Support both AQ. (Vertex Express) and AIzaSy (AI Studio) keys automatically
-gemini_clients = []
-if GEMINI_API_KEY.startswith("AQ."):
-    gemini_clients.append(("vertex", genai.Client(vertexai=True, api_key=GEMINI_API_KEY)))
-    gemini_clients.append(("standard", genai.Client(api_key=GEMINI_API_KEY)))
-else:
-    gemini_clients.append(("standard", genai.Client(api_key=GEMINI_API_KEY)))
-    gemini_clients.append(("vertex", genai.Client(vertexai=True, api_key=GEMINI_API_KEY)))
+gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
 SYSTEM_PROMPT = """
 Tum 'Aarav' ho, Nexwork Tech ke Senior Business Consultant.
@@ -101,31 +93,28 @@ async def process_speech(request: Request, CallSid: str = Form("default"), Speec
 
         reply = None
         last_error = ""
-        for mode, client in gemini_clients:
-            for model_name in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]:
-                try:
-                    ai_res = client.models.generate_content(
-                        model=model_name,
-                        contents=history,
-                        config=types.GenerateContentConfig(
-                            system_instruction=SYSTEM_PROMPT,
-                            temperature=0.8,
-                            max_output_tokens=120
-                        )
+        for model_name in ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash"]:
+            try:
+                ai_res = gemini_client.models.generate_content(
+                    model=model_name,
+                    contents=history,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM_PROMPT,
+                        temperature=0.8,
+                        max_output_tokens=150
                     )
-                    if ai_res.text and ai_res.text.strip():
-                        reply = ai_res.text.strip()
-                        print(f"Gemini ({mode}/{model_name}) Replied: {reply}")
-                        break
-                except Exception as e:
-                    last_error = str(e)
-                    print(f"[{mode}/{model_name}] Failed: {last_error}")
-            if reply:
-                break
+                )
+                if ai_res.text and ai_res.text.strip():
+                    reply = ai_res.text.strip()
+                    print(f"Gemini ({model_name}) Replied: {reply}")
+                    break
+            except Exception as e:
+                last_error = str(e)
+                print(f"[{model_name}] Failed: {last_error}")
 
         if not reply:
             print("ALL GEMINI MODELS FAILED:", last_error)
-            reply = "Aapki baat samajh gaya, lekin abhi mera AI brain connect nahi ho paa raha hai. Kripya Render logs check karein."
+            reply = "Maaf kijiyega, abhi thoda network issue aa raha hai. Kya main thodi der mein call karoon?"
         else:
             history.append(types.Content(role="model", parts=[types.Part.from_text(text=reply)]))
 
